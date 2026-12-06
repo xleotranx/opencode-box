@@ -1,0 +1,3 @@
+[settings]
+all_compile = false
+not_found_auto_install_registry = true

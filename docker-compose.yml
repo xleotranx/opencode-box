@@ -1,0 +1,51 @@
+# OpenCode v2 on your VPS, deployed by Coolify (Docker Compose build pack).
+services:
+  opencode:
+    build:
+      context: .
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,exec,size=512m,mode=0700,uid=1000,gid=1000
+    pids_limit: 512
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # Coolify creates an HTTPS domain for this and routes it to port 4096
+      - SERVICE_URL_OPENCODE_4096
+      # Login password for the web UI / app / CLI. Coolify generates a 64-char password:
+      # copy it from Environment Variables, or run `opencode pair --url "$SERVICE_URL_OPENCODE_4096"`.
+      - OPENCODE_PASSWORD=${SERVICE_PASSWORD_64_OPENCODE}
+      - TZ=${TZ:-UTC}
+      # Optional — leave blank to deploy immediately, or fill in for auto setup
+      - GIT_USER_NAME=${GIT_USER_NAME:-}
+      - GIT_USER_EMAIL=${GIT_USER_EMAIL:-}
+      - GH_TOKEN=${GH_TOKEN:-}
+      - MISE_GITHUB_TOKEN=${MISE_GITHUB_TOKEN:-}
+      - MISE_VERSION=${MISE_VERSION:-}
+      - REPOS=${REPOS:-}
+      - OPENCODE_AUTO_UPGRADE=${OPENCODE_AUTO_UPGRADE:-1}
+      - OPENCODE_VERSION=${OPENCODE_VERSION:-}
+      - OPENCODE_CORS_ORIGIN=${OPENCODE_CORS_ORIGIN:-}
+      - OPENCODE_PRINT_LOGS=${OPENCODE_PRINT_LOGS:-}
+      # Uncomment when working on untrusted repositories to ignore repo opencode.json / AGENTS.md / plugins
+      # - OPENCODE_CONFIG_PROJECT_DISABLE=1
+    volumes:
+      - opencode-home:/home/dev        # OpenCode binary, config, logins, sessions, mise runtimes & global tools
+      - opencode-workspace:/workspace  # your repos
+
+volumes:
+  opencode-home:
+  opencode-workspace:

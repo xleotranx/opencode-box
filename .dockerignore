@@ -1,0 +1,12 @@
+.git
+.gitignore
+.github
+**/.DS_Store
+.env
+.env.*
+README.md
+docker-compose.yml
+scripts
+*.swp
+*.tmp
+*.bak
