@@ -1,6 +1,11 @@
 # opencode-box: a rootless Debian workspace running the OpenCode v2 server.
 # You talk to it from the browser or the OpenCode app; it edits code and pushes to git.
-FROM node:26-bookworm-slim
+FROM node:26-bookworm-slim AS memory
+WORKDIR /opt/mcp
+COPY mcp/package*.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --omit=dev --no-fund --no-audit
+
+FROM node:26-bookworm-slim AS runtime
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -36,9 +41,33 @@ RUN set -eux; \
     find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'locale.alias' -exec rm -rf {} + 2>/dev/null || true; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true
 
-# Non-root user "dev" (reuses the node image's uid/gid 1000, no sudo),
-# pre-owned volume mountpoints, OpenCode symlink (dangling until first start
-# installs into /home/dev), and interactive bash mise activation.
+# Verify archives against the upstream npm integrity and GitHub release digests.
+# Keep downloads independent of each other and of changes to scripts/config.
+FROM runtime AS cli
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      arm64) arch=arm64; digest='2CZ0V0Fd5be4B1K+eh9B8UISg+LxifXlwsiOMGCCgZswYeqVrPLu7XbXA0+WYk/sAAC6sydUer8YJxoEJJwMpA==' ;; \
+      amd64) arch=x64-baseline; digest='JxxfupVb7E9XwWRkvL8XMy918o0NuBDyoZnEgaBbpjrNiOG6rx4+QNyyNb+iQbFRwuNIGNLCDVzrT6sVQ68Cvg==' ;; \
+      *) exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 "https://registry.npmjs.org/@opencode/cli-linux-$arch/-/cli-linux-$arch-2.5.1.tgz" -o cli.tgz; \
+    echo "$(node -p 'Buffer.from(process.argv[1],"base64").toString("hex")' "$digest")  cli.tgz" | sha512sum -c -; \
+    tar -xzf cli.tgz package/bin/opencode
+
+FROM runtime AS mise
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      arm64) arch=arm64; digest=98442d0a565fbd25a8e1393e9a830c8f118215210713065668109bada9e507a4 ;; \
+      amd64) arch=x64; digest=a2d323c21b4e5386fe556aef130f2268620ad0a2fc4c7aff664e4275868a749f ;; \
+      *) exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 "https://github.com/jdx/mise/releases/download/v2026.12.7/mise-v2026.12.7-linux-$arch.tar.gz" -o mise.tgz; \
+    echo "$digest  mise.tgz" | sha256sum -c -; \
+    tar -xzf mise.tgz mise/bin/mise
+
+FROM runtime
 RUN usermod -l dev -d /home/dev -m -s /bin/bash node \
   && groupmod -n dev node \
   && mkdir -p /workspace /home/dev/.local/bin /home/dev/.local/share/mise/shims /home/dev/.npm-global /home/dev/.cache/opencode-box \
@@ -46,14 +75,17 @@ RUN usermod -l dev -d /home/dev -m -s /bin/bash node \
   && ln -s /tmp /home/dev/.tmp \
   && chown -Rh dev:dev /home/dev /workspace \
   && chmod 0700 /home/dev \
-  && ln -sf /home/dev/.opencode/bin/opencode /usr/local/bin/opencode \
   && printf '\n[ -r /etc/bash/mise.sh ] && . /etc/bash/mise.sh\n' >> /etc/bash.bashrc
 
+COPY --from=cli --chmod=755 /package/bin/opencode /usr/local/bin/opencode
+COPY --from=mise --chmod=755 /mise/bin/mise /usr/local/bin/mise
+COPY --from=memory /opt/mcp /opt/mcp
 COPY --chmod=644 rootfs/etc/bash/mise.sh /etc/bash/mise.sh
 COPY --chmod=644 rootfs/etc/profile.d/opencode-box.sh /etc/profile.d/opencode-box.sh
 COPY --chmod=644 rootfs/etc/gitconfig /etc/gitconfig
 COPY --chmod=644 rootfs/etc/mise/config.toml /etc/mise/config.toml
 COPY --chmod=644 rootfs/etc/opencode/opencode.json /etc/opencode/opencode.json
+COPY --chmod=644 rootfs/etc/opencode/memory.json /etc/opencode/memory.json
 COPY --chmod=644 rootfs/etc/opencode/environment.md /etc/opencode/environment.md
 COPY --chmod=755 rootfs/usr/local/bin/healthcheck.sh /usr/local/bin/healthcheck.sh
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
@@ -72,7 +104,7 @@ ENV HOME=/home/dev \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/home/dev/.local/share/mise/shims:/home/dev/.local/bin:/home/dev/.npm-global/bin:${PATH}" \
+    PATH="/home/dev/.opencode/bin:/home/dev/.local/share/mise/shims:/home/dev/.local/bin:/home/dev/.npm-global/bin:${PATH}" \
     BASH_ENV=/etc/bash/mise.sh \
     TMPDIR=/home/dev/.tmp \
     BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \

@@ -1,0 +1,13 @@
+{
+  "mcp": {
+    "servers": {
+      "memory": {
+        "type": "local",
+        "command": ["/usr/local/bin/node", "/opt/mcp/node_modules/@modelcontextprotocol/server-memory/dist/index.js"],
+        "environment": {
+          "MEMORY_FILE_PATH": "/home/dev/.local/share/opencode-box-memory.jsonl"
+        }
+      }
+    }
+  }
+}

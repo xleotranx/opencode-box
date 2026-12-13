@@ -45,13 +45,13 @@ assert_ep_fail() {
 
 main() {
 	heading "Static syntax & config checks"
-	for f in entrypoint.sh rootfs/usr/local/bin/healthcheck.sh rootfs/etc/profile.d/opencode-box.sh; do
+	for f in start.sh entrypoint.sh rootfs/usr/local/bin/healthcheck.sh rootfs/etc/profile.d/opencode-box.sh; do
 		sh -n "$f" || die "sh -n failed for $f"
 	done
 	for f in rootfs/etc/bash/mise.sh scripts/test.sh scripts/test-unit.sh; do
 		bash -n "$f" || die "bash -n failed for $f"
 	done
-	jq empty rootfs/etc/opencode/opencode.json || die "invalid JSON in rootfs/etc/opencode/opencode.json"
+	jq empty rootfs/etc/opencode/*.json mcp/package*.json || die "invalid JSON in rootfs/etc/opencode/opencode.json"
 	ok "POSIX sh, bash syntax, and JSON config are valid"
 
 	heading "entrypoint.sh: port, bool, version, CORS"
@@ -104,7 +104,8 @@ main() {
 
 	assert_ep_fail "resolve_password rejects <32 chars" "export OPENCODE_PASSWORD=shortpw; resolve_password"
 	assert_ep_fail "resolve_password rejects 32 spaces" "export OPENCODE_PASSWORD='                                '; resolve_password"
-	assert_ep_fail "resolve_password rejects embedded newline" "export OPENCODE_PASSWORD=\$'0123456789abcdef\n0123456789abcdef'; resolve_password"
+	assert_ep_fail "resolve_password rejects embedded newline" "export OPENCODE_PASSWORD='0123456789abcdef
+0123456789abcdef'; resolve_password"
 	assert_ep_fail "resolve_password rejects conflicting sources" "export OPENCODE_PASSWORD='$valid_pw' OPENCODE_SERVER_PASSWORD='$valid_pw'; resolve_password"
 	assert_ep_fail "resolve_password rejects directory path" "export OPENCODE_PASSWORD_FILE='$WORK_DIR'; resolve_password"
 

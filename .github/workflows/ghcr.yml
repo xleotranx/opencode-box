@@ -1,0 +1,73 @@
+name: Publish GHCR image
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ghcr-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test native image
+        run: |
+          ./scripts/test-unit.sh
+          docker build --platform "linux/$ARCH" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t opencode-box:test .
+          ./scripts/test.sh opencode-box:test
+          ./scripts/test-migration.sh opencode-box:test
+      - name: Push tested architecture
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ref="ghcr.io/${GITHUB_REPOSITORY,,}:run-$GITHUB_RUN_ID-$ARCH"
+          docker tag opencode-box:test "$ref"
+          docker push "$ref"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Combine images and print the immutable Coolify reference
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=(-t "$image:sha-$GITHUB_SHA")
+          if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            tags+=(-t "$image:$RELEASE_TAG")
+          fi
+          docker buildx imagetools create "${tags[@]}" --metadata-file manifest.json \
+            "$image:run-$GITHUB_RUN_ID-amd64" "$image:run-$GITHUB_RUN_ID-arm64"
+          digest=$(jq -er '."containerimage.descriptor".digest | select(test("^sha256:[0-9a-f]{64}$"))' manifest.json)
+          docker buildx imagetools inspect "$image@$digest" --raw |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | unique == ["amd64","arm64"]'
+          echo "\`OPENCODE_BOX_IMAGE=$image@$digest\`" >> "$GITHUB_STEP_SUMMARY"

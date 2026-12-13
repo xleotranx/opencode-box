@@ -4,6 +4,15 @@ services:
     build:
       context: .
     restart: unless-stopped
+    expose:
+      - "4096"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh"]
+      start_period: 180s
+      start_interval: 1s
+      interval: 30s
+      timeout: 10s
+      retries: 5
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,exec,size=512m,mode=0700,uid=1000,gid=1000
@@ -36,8 +45,9 @@ services:
       - MISE_GITHUB_TOKEN=${MISE_GITHUB_TOKEN:-}
       - MISE_VERSION=${MISE_VERSION:-}
       - REPOS=${REPOS:-}
-      - OPENCODE_AUTO_UPGRADE=${OPENCODE_AUTO_UPGRADE:-1}
+      - OPENCODE_AUTO_UPGRADE=${OPENCODE_AUTO_UPGRADE:-0}
       - OPENCODE_VERSION=${OPENCODE_VERSION:-}
+      - OPENCODE_CONFIG=${OPENCODE_CONFIG:-}
       - OPENCODE_CORS_ORIGIN=${OPENCODE_CORS_ORIGIN:-}
       - OPENCODE_PRINT_LOGS=${OPENCODE_PRINT_LOGS:-}
       # Uncomment when working on untrusted repositories to ignore repo opencode.json / AGENTS.md / plugins

@@ -3,42 +3,68 @@
 Rootless [OpenCode](https://opencode.ai) v2 workspace container built for self-hosting on a VPS. Connect from your browser, the OpenCode desktop or mobile app, or the terminal CLI—everything runs inside `/workspace` on your server and persists across redeploys.
 
 - **Rootless & hardened:** Runs as unprivileged user `dev` (`1000:1000`, `0700` home) with no `sudo`, no SUID/SGID binaries, a read-only root filesystem, dropped Linux capabilities, and `no-new-privileges`.
-- **Slim image, volume-managed runtime:** OpenCode and [`mise`](https://mise.jdx.dev) are installed into persistent volumes on first boot instead of baked into the image.
-- **Auto-upgrading:** Checks for OpenCode updates on container start (`OPENCODE_AUTO_UPGRADE=1`) or pins to `OPENCODE_VERSION`.
+- **Ready on first boot** — the image includes OpenCode 2.5.1, [mise](https://mise.jdx.dev) 2026.12.7 and an optional local memory MCP server. The server can start without internet access.
 - **Persistent workspace & toolchains:** Repositories, sessions, provider logins, `mise` runtimes, and global `npm` packages survive container rebuilds.
 - **Coolify & Docker Compose ready:** Deploys with zero required environment variables and works with Coolify's magic variables or standard Docker Compose.
 
-## Deploy with Coolify
+## Prebuilt GHCR image for Coolify
 
-1. In Coolify, go to **Project → + New → Public Repository** and enter `https://github.com/xleotranx/opencode-box` (or your fork).
-2. Select build pack **Docker Compose** (compose file: `/docker-compose.yml`).
-3. Under **Environment Variables**, nothing is required to deploy. Optionally configure:
-   - `GIT_USER_NAME`, `GIT_USER_EMAIL` – git commit author identity (or run `git config --global` later)
-   - `GH_TOKEN` – a fine-grained GitHub personal access token (*Contents: Read and write*, plus *Pull requests* if opening PRs), or run `gh auth login` later
-   - `MISE_GITHUB_TOKEN` – GitHub token for `mise` tool downloads (avoids GitHub's 60 req/hr unauthenticated rate limit)
-   - `REPOS` – comma-separated repositories (`owner/repo`, `https://...`, `ssh://...`, or `git@host:path`) to clone into `/workspace` on first start
-4. Click **Deploy**. The image builds quickly; on first start, the container installs `mise` and OpenCode into the `opencode-home` volume.
+The [GitHub Actions workflow](.github/workflows/ghcr.yml) publishes images separately from deployment. The existing `/docker-compose.yml` still builds the Dockerfile. Switch to `/docker-compose.ghcr.yml` only when ready. Both files use the same service, mount paths, volume keys and password variable.
 
-## Deploy with Docker Compose (Self-Hosted / Local)
+### Publish an image
 
-Because `docker-compose.yml` is designed for reverse-proxy deployments (such as Coolify) without a host `ports:` binding by default, create a `docker-compose.override.yml` (or bind through your reverse proxy) to expose port `4096` to localhost and pass a password:
+1. **Before pushing to a branch watched by Coolify**, disable automatic deployments on the existing resource if you want a maintenance window. Check any other deployment webhooks too. A Git push can trigger Coolify independently of this workflow.
+2. Once the workflow is on the default branch, open **Actions → Publish GHCR image → Run workflow** and select the trusted revision. Publishing a GitHub release also runs it. The job uses the repository's `GITHUB_TOKEN` with package write access. No Coolify API token is needed.
+3. GitHub builds and tests on native Linux amd64 and arm64 runners. Each architecture gets a staging tag. Once both pass, the workflow publishes a combined `sha-<full-commit>` tag and, for releases like `v1.2.3`, the release tag. It never publishes `latest`.
+4. Copy the combined **OPENCODE_BOX_IMAGE** value from the successful run summary. It looks like `ghcr.io/xleotranx/opencode-box@sha256:<64 hex digits>`. Use the digest to keep redeploys on the same image even after a rebuild.
+5. Check the package visibility on GitHub. For anonymous pulls, make the package public if appropriate. For private packages, configure [GHCR read access](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) on the deployment host. Verify the host can pull the exact digest before switching.
 
-```yaml
-# docker-compose.override.yml
-services:
-  opencode:
-    ports:
-      - "127.0.0.1:4096:4096"
-```
+### Switch an existing Coolify deployment
 
-Generate a strong password (minimum 32 characters) and start the container:
+- Finish running tasks and schedule a brief interruption. Record the current Git revision, settings, domain and actual volume names. Back up both volumes with writes stopped and verify the backup. Keep the current password and environment variables.
+- Edit the **same Coolify resource**. Keep the Docker Compose build pack, base directory, service `opencode` and domain. Set `OPENCODE_BOX_IMAGE` to the full digest reference and change only the Compose file path to `/docker-compose.ghcr.yml`. Reload the definition and review the generated settings before deploying.
+- Confirm the existing volumes still map to `opencode-home` at `/home/dev` and `opencode-workspace` at `/workspace`. Coolify can prefix actual names with the resource ID. Stop if either mapping changes. Never delete volumes or run two servers against the same home.
+- Deploy and check sign-in, existing sessions and repositories. In the Coolify terminal, run `command -v opencode` and `opencode --version`. Existing home-installed binaries can take precedence over the bundled versions.
+
+**Rollback** by restoring the previous working image digest, or select `/docker-compose.yml` and rebuild the previous working Git revision on the same resource. Keep the same volumes. Replacing an image does not reverse application data migrations. If the older version cannot read the data, recover from a verified backup with the service stopped.
+
+## Build from the Dockerfile in Coolify
+
+1. Select the repository and branch containing these changes. For an existing deployment, keep the same Coolify resource and volumes.
+2. Choose the **Docker Compose** build pack and set the Compose file to `/docker-compose.yml`. Leave the start command empty. The local launcher is for laptops only.
+3. In **Domains**, select the `opencode` service and route your HTTPS domain to internal port **4096**, for example `https://code.example.com:4096`. Skip this step if Coolify already generated the correct route. No host port mapping is needed.
+4. Under **Environment Variables**, keep the generated `SERVICE_PASSWORD_64_OPENCODE`. For fast startup, set `OPENCODE_AUTO_UPGRADE=0` if an old deployment still has it enabled. Leave `OPENCODE_VERSION` and `MISE_VERSION` empty unless you need overrides.
+5. Click **Deploy**. Open the HTTPS domain without the internal port and sign in as `opencode` with the generated password.
+
+**Optional memory MCP** — set `OPENCODE_CONFIG=/etc/opencode/memory.json` in Coolify and redeploy. Open **Terminal** for the service and run `opencode mcp list`. Allow a few seconds for the connection. The preset shares memory across projects in this box.
+
+For automatic repository setup, set `REPOS=owner/repo,owner/another`. See [Coolify’s Compose documentation](https://coolify.io/docs/applications/builds/docker-compose) for domain routing and generated credentials.
+
+## Start locally
+
+Use Docker with BuildKit and a recent Compose plugin on Linux amd64 or arm64, including Docker Desktop. From the repository root, run
 
 ```sh
-export SERVICE_PASSWORD_64_OPENCODE="$(openssl rand -base64 48)"
-docker compose up -d
+./start.sh
+docker compose exec opencode opencode service get password
 ```
 
-Place a TLS-terminating reverse proxy (Caddy, Nginx, Traefik, etc.) in front of `127.0.0.1:4096` before exposing it to the internet. Alternatively, you can set `OPENCODE_PASSWORD` or `OPENCODE_PASSWORD_FILE` (for example via Docker secrets).
+Open [localhost:4096](http://127.0.0.1:4096) and sign in as **opencode** with the displayed password. Keep it private. OpenCode creates it on first use and saves it in the home volume. Compose may warn about an unset Coolify password variable. That is expected locally.
+
+The launcher builds the image, binds only to loopback, waits for health and prints the address. Use `BOX_PORT=8080 ./start.sh` if 4096 is busy. Run `docker compose stop` to stop the service and `./start.sh` to start it again. The base Compose file leaves host ports closed for reverse proxies. Use HTTPS for remote access.
+
+## Optional local memory
+
+To share a persistent knowledge graph across projects in this box, run
+
+```sh
+OPENCODE_CONFIG=/etc/opencode/memory.json ./start.sh
+docker compose exec opencode opencode mcp list
+```
+
+Allow a few seconds for **memory** to connect. Set the same variable in `.env` or Coolify to keep it enabled across redeploys. If you already use a custom config, merge the [memory server entry](rootfs/etc/opencode/memory.json) into it. The image includes the locked npm dependencies, so startup requires no package downloads or API key.
+
+Memory is disabled by default. Its data lives in `/home/dev/.local/share/opencode-box-memory.jsonl` and is shared by all projects using this preset. Keep secrets out of it. Remove the setting and recreate the service to disable the integration while retaining its data.
 
 ## Connecting
 
@@ -65,15 +91,11 @@ In the OpenCode UI, run `/connect` and sign in to a provider (such as Anthropic,
 
 ## First-Boot & Upgrades
 
-On first start, `entrypoint.sh` installs `mise` and OpenCode into the `opencode-home` volume (~120 MB), so the initial startup takes longer than subsequent restarts. Expected startup logs:
+Fresh volumes use the image binaries in `/usr/local/bin`. BuildKit caches the two checksum-verified downloads and the MCP dependencies separately. The first build needs internet access. Repository cloning, model requests and installing additional tools may also require network access.
 
-- `[opencode-box] installing OpenCode into /home/dev (first start)...`
-- `[opencode-box] OpenCode version: ...`
-- `[opencode-box] starting opencode serve on :4096`
+**Upgrade change** — automatic startup updates now default to off. Rebuild from an updated checkout to receive new bundled versions. Existing executables in `~/.opencode/bin/opencode` and `~/.local/bin/mise` still take precedence. To switch back to bundled versions, clear override settings, move those executables aside and restart. Keep the home volume to preserve credentials and sessions.
 
-By default (`OPENCODE_AUTO_UPGRADE=1`), each container start checks for a newer OpenCode release unless `OPENCODE_VERSION` is pinned and already installed. To disable automatic upgrades, set `OPENCODE_AUTO_UPGRADE=0`.
-
-To force a clean reinstall of OpenCode and `mise`, remove the `opencode-home` volume and redeploy (note: this also clears provider logins, config, installed runtimes, and session history).
+Set `OPENCODE_AUTO_UPGRADE=1` for the previous online install and update behavior. An explicit `OPENCODE_VERSION` requests a volume install or upgrade even with automatic updates off. Watch the startup log for failed upgrades.
 
 ## Shell Access & Persistence
 
@@ -89,7 +111,7 @@ You land in `/workspace` as user `dev` (`uid 1000`).
 
 ## Installing Extra Runtimes (`mise`)
 
-`mise` is installed into `/home/dev/.local/bin` on first start and activated across both interactive and non-interactive `bash` shells via `BASH_ENV=/etc/bash/mise.sh` and `/etc/mise/config.toml`:
+`mise` is bundled and activated across both interactive and non-interactive `bash` shells via `BASH_ENV=/etc/bash/mise.sh` and `/etc/mise/config.toml`:
 
 - **Auto-install on first run:** Missing commands known to the `mise` registry (for example `yq`, `pnpm`, or `uv`) install automatically into `/home/dev` (`not_found_auto_install_registry = true`).
 - **Explicit installs:** Run `mise use -g go@latest rust@latest`, or `mise trust && mise install` inside a repository with `mise.toml` or `.tool-versions`.
@@ -113,7 +135,8 @@ Built on `node:26-bookworm-slim` (`C.UTF-8` locale + `tzdata`) with Node 26, `gi
 | `OPENCODE_PASSWORD` | unset | Server password (minimum 32 characters, no newlines or whitespace-only values). Unset from child shells after configuring the service. If no password is set anywhere, OpenCode generates a 43-char password on first start and stores it in the volume (out of logs). |
 | `OPENCODE_PASSWORD_FILE` | unset | Path to a regular file containing the server password (strips trailing CR/LF, unset from child shells; alternative to `OPENCODE_PASSWORD`, e.g. Docker secrets) |
 | `OPENCODE_PORT` | `4096` | Port the OpenCode server listens on (`1`–`65535`) |
-| `OPENCODE_AUTO_UPGRADE` | `1` | `1` (`true`/`yes`/`on`) upgrades OpenCode on start (skips network call when already at pinned `OPENCODE_VERSION`); `0` (`false`/`no`/`off`) keeps the installed binary |
+| `OPENCODE_AUTO_UPGRADE` | `0` | Set to `1` to install and update a volume-managed OpenCode on startup |
+| `OPENCODE_CONFIG` | unset | Additional OpenCode configuration path inside the container, e.g. `/etc/opencode/memory.json` |
 | `OPENCODE_VERSION` | unset | Pin or roll back to a specific OpenCode version (e.g. `2.3.2`) |
 | `OPENCODE_CONFIG_PROJECT_DISABLE` | unset | Set to `1` to ignore per-repo `opencode.json`, plugins, and `AGENTS.md` when working on untrusted repositories |
 | `OPENCODE_CORS_ORIGIN` | unset | Comma-separated allowed `http://` or `https://` CORS origins forwarded in order as `--cors` flags (wildcards rejected) |
@@ -138,6 +161,12 @@ With Docker running, build and verify the container end-to-end (command passthro
 ```sh
 ./scripts/test.sh
 ```
+
+Verify the Compose switch and rollback with `./scripts/test-migration.sh opencode-box:test`. This tests the two definitions using a local image and disposable Compose project, without contacting GHCR or Coolify. It checks volume identity, file persistence and password configuration. It does not test application upgrades between versions.
+
+### Benchmark startup
+
+Run `python3 scripts/benchmark.py opencode-box:test` after building. Pass multiple image tags to compare. The benchmark creates isolated anonymous volumes, times three fresh starts and three restarts with a configured password, then removes the test containers and volumes. It polls HTTP readiness every 100 ms. Build, pull, container creation, MCP discovery and model latency are outside the measurement.
 
 ## Security Best Practices
 

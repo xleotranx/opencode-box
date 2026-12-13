@@ -1,6 +1,6 @@
 #!/bin/sh
 # Rootless container entrypoint for opencode-box.
-# Installs/upgrades mise and OpenCode in /home/dev, prepares git and repos,
+# Supports optional user-installed tool overrides, prepares git and repos,
 # configures service auth, and starts `opencode serve --service`.
 set -eu
 
@@ -222,7 +222,7 @@ main() {
 	check_port
 	[ -z "${OPENCODE_VERSION:-}" ] || validate_version OPENCODE_VERSION "$OPENCODE_VERSION"
 	[ -z "${MISE_VERSION:-}" ] || validate_version MISE_VERSION "$MISE_VERSION"
-	auto_upgrade="$(parse_bool OPENCODE_AUTO_UPGRADE "${OPENCODE_AUTO_UPGRADE:-}" 1)"
+	auto_upgrade="$(parse_bool OPENCODE_AUTO_UPGRADE "${OPENCODE_AUTO_UPGRADE:-}" 0)"
 	print_logs="$(parse_bool OPENCODE_PRINT_LOGS "${OPENCODE_PRINT_LOGS:-}" 0)"
 
 	extra_count=$#
@@ -256,16 +256,16 @@ main() {
 
 	mkdir -p "$HOME_DIR/.local/bin" "$HOME_DIR/.local/share/mise/shims" "$HOME_DIR/.npm-global" "$HOME_DIR/.cache/opencode-box"
 
-	mise_pid=""
-	if [ ! -x "$MISE_BIN" ] && [ ! -x "$OPENCODE_BIN" ]; then
-		install_mise &
-		mise_pid=$!
-	else
+	# Use the verified image binaries unless a volume override is requested.
+	if [ -n "${MISE_VERSION:-}" ]; then
 		install_mise
 	fi
-	install_or_upgrade_opencode "$auto_upgrade"
-	if [ -n "$mise_pid" ]; then
-		wait "$mise_pid" || true
+	if [ -n "${OPENCODE_VERSION:-}" ] || [ "$auto_upgrade" = 1 ]; then
+		install_or_upgrade_opencode
+	elif [ -x "$OPENCODE_BIN" ]; then
+		log "using existing OpenCode override at $OPENCODE_BIN"
+	else
+		log "using bundled OpenCode"
 	fi
 
 	store_password
@@ -374,7 +374,6 @@ install_mise() {
 }
 
 install_or_upgrade_opencode() {
-	_io_auto_upgrade="${1:-1}"
 	_io_just_installed=0
 	_io_current_version=""
 
@@ -397,11 +396,7 @@ install_or_upgrade_opencode() {
 		_io_just_installed=1
 	fi
 
-	# Upgrade on every start, so a redeploy (or restart) picks up new releases.
-	#   OPENCODE_AUTO_UPGRADE=1  upgrade on every start (default)
-	#   OPENCODE_VERSION=x.y.z   upgrade to (or pin) that release instead of latest
-	#   OPENCODE_AUTO_UPGRADE=0  keep the version already installed
-	if [ "$_io_just_installed" = "0" ] && [ "$_io_auto_upgrade" = "1" ]; then
+	if [ "$_io_just_installed" = "0" ]; then
 		if [ -n "${OPENCODE_VERSION:-}" ]; then
 			_io_current_version="$(opencode --version 2>/dev/null || true)"
 			if [ "$(normalize_version "$_io_current_version")" = "$(normalize_version "$OPENCODE_VERSION")" ]; then

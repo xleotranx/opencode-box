@@ -31,6 +31,7 @@ main() {
 
 	heading "Testing $IMAGE"
 	check_passthrough
+	check_offline
 	check_refusals
 
 	heading "Server"
@@ -66,6 +67,25 @@ check_passthrough() {
 	out="$(docker run --rm "$IMAGE" node --version)"
 	[[ "$out" == v* ]] || die "passthrough node --version returned '$out', expected v*"
 	ok "command passthrough works (node $out)"
+}
+
+check_offline() {
+	local name="$CONTAINER-offline"
+	docker run -d --name "$name" --network none --read-only --tmpfs /tmp:exec \
+		-v /home/dev -v /workspace -e OPENCODE_CONFIG=/etc/opencode/memory.json \
+		--health-interval 1s --health-start-period 5s "$IMAGE" >/dev/null
+	wait_healthy "$name" 20
+	docker exec "$name" mise --version >/dev/null
+	# The MCP catalog can finish loading after the HTTP server is ready.
+	for _ in $(seq 15); do
+		if docker exec "$name" opencode mcp list | grep -Eq 'memory +connected'; then
+			docker rm -fv "$name" >/dev/null
+			ok "fresh offline boot with bundled mise and local memory MCP"
+			return
+		fi
+		sleep 1
+	done
+	die "memory MCP did not connect offline"
 }
 
 check_refusals() {
@@ -207,7 +227,12 @@ check_password_file_and_readonly() {
 	wait_healthy "$CONTAINER-file" 60
 	[ "$(docker exec "$CONTAINER-file" opencode service get password)" = "$PASSWORD" ] \
 		|| die "server did not load password from OPENCODE_PASSWORD_FILE"
-	! docker exec "$CONTAINER-file" printenv OPENCODE_PASSWORD_FILE >/dev/null 2>&1 \
+	# docker exec inherits Docker's original env, not the running server's.
+	docker exec "$CONTAINER-file" sh -ec '
+		pid=$(pgrep -xo opencode)
+		grep -zq "^HOME=" "/proc/$pid/environ"
+		! grep -zq "^OPENCODE_PASSWORD_FILE=" "/proc/$pid/environ"
+	' \
 		|| die "OPENCODE_PASSWORD_FILE remained exported in container environment"
 	docker exec "$CONTAINER-file" sh -c 'ls /home/dev/.tmp/.bun-*.so' >/dev/null \
 		|| die "server did not unpack runtime libraries into /home/dev/.tmp under read-only rootfs"
@@ -217,9 +242,10 @@ check_password_file_and_readonly() {
 
 check_generated_password() {
 	local generated
-	docker run --rm -v "$HOME_VOL:/home/dev" "$IMAGE" opencode service unset password >/dev/null
+	# Start with an empty home, independent of prior service state.
+	docker volume create "$CONTAINER-generated-home" >/dev/null
 	docker run -d --name "$CONTAINER-generated" \
-		-v "$HOME_VOL:/home/dev" -v "$WORKSPACE_VOL:/workspace" \
+		-v "$CONTAINER-generated-home:/home/dev" -v "$WORKSPACE_VOL:/workspace" \
 		--cap-drop ALL --security-opt no-new-privileges:true \
 		-e OPENCODE_AUTO_UPGRADE=0 \
 		--health-interval 2s --health-start-period 2s "$IMAGE" >/dev/null
@@ -269,8 +295,9 @@ shell() {
 }
 
 cleanup() {
+	docker rm -fv "$CONTAINER-offline" >/dev/null 2>&1 || true
 	docker rm -f "$CONTAINER" "$CONTAINER-file" "$CONTAINER-generated" >/dev/null 2>&1 || true
-	docker volume rm -f "$HOME_VOL" "$WORKSPACE_VOL" >/dev/null 2>&1 || true
+	docker volume rm -f "$CONTAINER-generated-home" "$HOME_VOL" "$WORKSPACE_VOL" >/dev/null 2>&1 || true
 	rm -rf "$WORK_DIR"
 }
 
