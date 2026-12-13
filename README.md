@@ -179,3 +179,21 @@ Run `python3 scripts/benchmark.py opencode-box:test` after building. Pass multip
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Daily updates on Coolify
+
+Use a Coolify scheduled task in the existing `opencode` container to run
+[`scripts/daily-update.sh`](scripts/daily-update.sh) once a day. Run it as
+the container user with Bash. Keep `OPENCODE_AUTO_UPGRADE=0` to avoid a
+second update mechanism. A nonempty `OPENCODE_VERSION` skips the task.
+
+The task checks the stable v2 channel, verifies npm SHA-512 integrity and
+tests the candidate's version before atomically replacing the home binary.
+New CLI invocations use the replacement immediately. The running server
+keeps its existing executable until a normal restart. No restart is scheduled.
+The image digest stays pinned. Check the scheduled task history for errors.
+
+To roll back, disable the scheduled task first. In the container run
+`cd ~/.opencode/bin && mv -fT opencode.previous opencode` if a backup exists.
+Restart only after active work finishes. This restores the previous executable
+only. Keep independent backups of application data.
